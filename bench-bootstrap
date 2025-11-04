@@ -279,6 +279,32 @@ local function _test(title, block)
     end
 end
 
+-- Fixture: instantiates a fixture class and calls its call method
+local function fixture(fixture_class, ...)
+    if type(fixture_class) ~= "table" then
+        error("fixture expects a table (fixture class)")
+    end
+
+    -- Try to call build method if available, otherwise call new
+    local instance
+    if fixture_class.build and type(fixture_class.build) == "function" then
+        instance = fixture_class.build(...)
+    elseif fixture_class.new and type(fixture_class.new) == "function" then
+        instance = fixture_class.new(...)
+    else
+        error("Fixture class must have a 'build' or 'new' method")
+    end
+
+    -- Call the call method if it exists
+    if instance.call and type(instance.call) == "function" then
+        instance:call()
+    else
+        error("Fixture instance must have a 'call' method")
+    end
+
+    return instance
+end
+
 -- Context! (strict): raises error if any assertion fails within
 local function context_v(title, block)
     -- If only one argument provided, treat it as block
@@ -406,6 +432,7 @@ local function execute_file(filepath)
         test = test,
         _test = _test,
         test_v = test_v,
+        fixture = fixture,
         comment = comment,
         detail = detail,
         assert = assert_boolean,
