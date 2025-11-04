@@ -1,0 +1,15 @@
+context("All passing tests", function()
+  test("Test 1", function()
+    assert(true)
+  end)
+
+  test("Test 2", function()
+    refute(false)
+  end)
+
+  test("Test 3", function()
+    assert_raises(function()
+      error("boom")
+    end)
+  end)
+end)

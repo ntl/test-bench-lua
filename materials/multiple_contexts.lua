@@ -1,0 +1,17 @@
+context("First Context", function()
+  test("Test 1", function()
+    assert(true)
+  end)
+end)
+
+context("Second Context", function()
+  test("Test 2", function()
+    assert(true)
+  end)
+end)
+
+context("Third Context", function()
+  test("Test 3", function()
+    assert(true)
+  end)
+end)

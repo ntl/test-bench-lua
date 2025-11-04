@@ -1,0 +1,473 @@
+#!/usr/bin/env lua
+
+-- TestBench Bootstrap Runner
+-- Executes test files with TestBench DSL available
+
+-- Get command line arguments (skip the script name itself)
+local args = {...}
+
+-- Default to test/automated if no arguments provided
+if #args == 0 then
+    args = {"test/automated"}
+end
+
+-- Check if path is a file or directory
+local function is_directory(path)
+    local f = io.open(path, "r")
+    if not f then
+        return false
+    end
+    local ok, err, code = f:read(0)
+    f:close()
+    -- If read(0) returns nil and error code 21 (EISDIR), it's a directory
+    return code == 21
+end
+
+local function file_exists(path)
+    local f = io.open(path, "r")
+    if f then
+        f:close()
+        return true
+    end
+    return false
+end
+
+-- ANSI color codes
+local COLORS = {
+    green = "\27[32m",
+    yellow = "\27[33m",
+    red = "\27[31m",
+    bold = "\27[1m",
+    underline = "\27[4m",
+    reverse = "\27[7m",
+    reset = "\27[0m"
+}
+
+-- TestBench state
+local indentation_depth = 0
+
+-- Context function: groups related tests
+local function context(title, block)
+    -- If only one argument provided, treat it as block
+    if type(title) == "function" and block == nil then
+        block = title
+        title = nil
+    end
+
+    if title then
+        local indent = string.rep("  ", indentation_depth)
+        local was_outermost = (indentation_depth == 0)
+
+        -- Yellow for contexts without blocks, green for contexts with blocks (not bold)
+        if block then
+            io.write(indent .. COLORS.green .. title .. COLORS.reset .. "\n")
+        else
+            io.write(indent .. COLORS.yellow .. title .. COLORS.reset .. "\n")
+        end
+
+        -- Increment indentation, invoke block, then decrement
+        if block then
+            indentation_depth = indentation_depth + 1
+            block()
+            indentation_depth = indentation_depth - 1
+
+            -- Print extra newline when outermost context exits
+            if was_outermost then
+                io.write("\n")
+            end
+        end
+    else
+        -- No title, just invoke block without changing indentation
+        if block then
+            block()
+        end
+    end
+end
+
+-- Comment function: output text with various styles
+local function comment(text, options)
+    options = options or {}
+    local style = options.style or "normal"
+
+    if style == "raw" then
+        -- Raw: no indentation, just print as-is
+        io.write(text .. "\n")
+
+    elseif style == "normal" then
+        -- Normal: indent and print verbatim
+        local indent = string.rep("  ", indentation_depth)
+        io.write(indent .. text .. "\n")
+
+    elseif style == "heading" then
+        -- Heading: indent with bold and underline
+        local indent = string.rep("  ", indentation_depth)
+        io.write(indent .. COLORS.bold .. COLORS.underline .. text .. COLORS.reset .. "\n")
+
+    elseif style == "block" then
+        -- Block: split by newlines, indent each line with reverse video marker
+        local indent = string.rep("  ", indentation_depth)
+        for line in text:gmatch("([^\n]*)\n?") do
+            if line ~= "" or text:sub(-1) == "\n" then
+                io.write(indent .. COLORS.reverse .. " " .. COLORS.reset .. " " .. line .. "\n")
+            end
+        end
+
+    elseif style == "line_number" then
+        -- Line_number: like block but with line numbers
+        local indent = string.rep("  ", indentation_depth)
+        local lines = {}
+        for line in text:gmatch("([^\n]*)\n?") do
+            if line ~= "" or text:sub(-1) == "\n" then
+                table.insert(lines, line)
+            end
+        end
+
+        -- Calculate padding needed based on total number of lines
+        local total_lines = #lines
+        local num_width = #tostring(total_lines)
+
+        for i, line in ipairs(lines) do
+            local line_num = tostring(i)
+            local padding = string.rep(" ", num_width - #line_num)
+            io.write(indent .. line_num .. "." .. padding .. " " .. line .. "\n")
+        end
+
+    else
+        error("Unknown comment style: " .. tostring(style))
+    end
+end
+
+-- Detail function: alias for comment
+local function detail(text, options)
+    comment(text, options)
+end
+
+-- TestBench statistics
+local test_stats = {
+    passed = 0,
+    failed = 0
+}
+
+-- Assertion counter for test! and context!
+local assertion_failed_count = 0
+
+-- Custom exception types
+local AssertionFailure = {type = "AssertionFailure"}
+local RefutationFailure = {type = "RefutationFailure"}
+
+-- Assert function: value must be true
+local function assert_boolean(value)
+    if type(value) ~= "boolean" then
+        error("Assertion given non-boolean value: " .. tostring(value))
+    end
+
+    if value == false then
+        assertion_failed_count = assertion_failed_count + 1
+        error(AssertionFailure)
+    end
+end
+
+-- Refute function: value must be false
+local function refute(value)
+    if type(value) ~= "boolean" then
+        error("Refutation given non-boolean value: " .. tostring(value))
+    end
+
+    if value == true then
+        assertion_failed_count = assertion_failed_count + 1
+        error(RefutationFailure)
+    end
+end
+
+-- Assert raises: block must raise an error
+local function assert_raises(block, pattern)
+    if type(block) ~= "function" then
+        error("assert_raises expects a function")
+    end
+
+    local success, err = pcall(block)
+
+    if success then
+        -- No error raised, assertion fails
+        assertion_failed_count = assertion_failed_count + 1
+        error(AssertionFailure)
+    end
+
+    -- If pattern provided, check if error message matches
+    if pattern then
+        local err_string = tostring(err)
+        if type(err) == "table" and err.type then
+            err_string = err.type
+        end
+
+        if not string.find(err_string, pattern) then
+            assertion_failed_count = assertion_failed_count + 1
+            error(AssertionFailure)
+        end
+    end
+end
+
+-- Refute raises: block must not raise an error
+local function refute_raises(block)
+    if type(block) ~= "function" then
+        error("refute_raises expects a function")
+    end
+
+    local success, err = pcall(block)
+
+    if not success then
+        -- Error raised, refutation fails
+        assertion_failed_count = assertion_failed_count + 1
+        error(RefutationFailure)
+    end
+end
+
+-- Deactivated context: ignores block argument
+local function _context(title, block)
+    -- Discard block and call context without it
+    context(title, nil)
+end
+
+-- Test function: runs a test and catches assertion/refutation failures
+local function test(title, block)
+    -- If only one argument provided, treat it as block
+    if type(title) == "function" and block == nil then
+        block = title
+        title = "Test"  -- Default title
+    end
+
+    -- Default title if nil
+    if title == nil then
+        title = "Test"
+    end
+
+    local indent = string.rep("  ", indentation_depth)
+
+    -- Execute the test block
+    if block then
+        local success, err = pcall(block)
+
+        if success then
+            -- Test passed - bold green
+            io.write(indent .. COLORS.bold .. COLORS.green .. title .. COLORS.reset .. "\n")
+            test_stats.passed = test_stats.passed + 1
+        else
+            -- Check if it's an assertion/refutation failure
+            if type(err) == "table" and (err.type == "AssertionFailure" or err.type == "RefutationFailure") then
+                -- Test failed due to assertion/refutation - bold red
+                io.write(indent .. COLORS.bold .. COLORS.red .. title .. COLORS.reset .. "\n")
+                test_stats.failed = test_stats.failed + 1
+            else
+                -- Re-raise other errors (not assertion failures)
+                error(err)
+            end
+        end
+    else
+        -- No block, skipped test - bold yellow
+        io.write(indent .. COLORS.bold .. COLORS.yellow .. title .. COLORS.reset .. "\n")
+    end
+end
+
+-- Deactivated test: ignores block argument
+local function _test(title, block)
+    -- Discard block and call test without it
+    if type(title) == "function" then
+        -- Only block provided, use default title
+        test("Test", nil)
+    else
+        test(title, nil)
+    end
+end
+
+-- Context! (strict): raises error if any assertion fails within
+local function context_v(title, block)
+    -- If only one argument provided, treat it as block
+    if type(title) == "function" and block == nil then
+        block = title
+        title = nil
+    end
+
+    if not block then
+        -- No block, just run regular context
+        context(title, nil)
+        return
+    end
+
+    -- Track assertion failures before and after
+    local failures_before = assertion_failed_count
+
+    if title then
+        local indent = string.rep("  ", indentation_depth)
+        local was_outermost = (indentation_depth == 0)
+
+        -- Print title (green, not bold)
+        io.write(indent .. COLORS.green .. title .. COLORS.reset .. "\n")
+
+        -- Increment indentation, invoke block, then decrement
+        indentation_depth = indentation_depth + 1
+        block()
+        indentation_depth = indentation_depth - 1
+
+        -- Print extra newline when outermost context exits
+        if was_outermost then
+            io.write("\n")
+        end
+    else
+        -- No title, just invoke block without changing indentation
+        block()
+    end
+
+    -- Check if any assertions failed during execution
+    local failures_after = assertion_failed_count
+    if failures_after > failures_before then
+        error("Context contained failed assertion(s)")
+    end
+end
+
+-- Test! (strict): raises error if any assertion fails within
+local function test_v(title, block)
+    -- If only one argument provided, treat it as block
+    if type(title) == "function" and block == nil then
+        block = title
+        title = "Test"  -- Default title
+    end
+
+    -- Default title if nil
+    if title == nil then
+        title = "Test"
+    end
+
+    if not block then
+        -- No block, just run regular test
+        test(title, nil)
+        return
+    end
+
+    local indent = string.rep("  ", indentation_depth)
+
+    -- Track assertion failures before and after
+    local failures_before = assertion_failed_count
+    local success, err = pcall(block)
+
+    if success then
+        -- Test passed - bold green
+        io.write(indent .. COLORS.bold .. COLORS.green .. title .. COLORS.reset .. "\n")
+        test_stats.passed = test_stats.passed + 1
+
+        -- Check if any assertions failed during execution
+        local failures_after = assertion_failed_count
+        if failures_after > failures_before then
+            error("Test contained failed assertion(s)")
+        end
+    else
+        -- Check if it's an assertion/refutation failure
+        if type(err) == "table" and (err.type == "AssertionFailure" or err.type == "RefutationFailure") then
+            -- Test failed due to assertion/refutation - bold red
+            io.write(indent .. COLORS.bold .. COLORS.red .. title .. COLORS.reset .. "\n")
+            test_stats.failed = test_stats.failed + 1
+            -- Re-raise for test! behavior
+            error("Test failed assertion")
+        else
+            -- Re-raise other errors
+            error(err)
+        end
+    end
+end
+
+-- Find all .lua files in a directory recursively
+local function find_lua_files(directory)
+    local files = {}
+    -- Use find command to get all .lua files recursively
+    local handle = io.popen('find "' .. directory .. '" -type f -name "*.lua" 2>/dev/null | sort')
+    if handle then
+        for filepath in handle:lines() do
+            table.insert(files, filepath)
+        end
+        handle:close()
+    end
+    return files
+end
+
+-- Execute a single test file
+local function execute_file(filepath)
+    print("Running " .. filepath)
+
+    local chunk, err = loadfile(filepath)
+    if not chunk then
+        io.stderr:write("Error loading file: " .. err .. "\n")
+        os.exit(1)
+    end
+
+    -- Create custom environment with TestBench functions available
+    local env = {
+        context = context,
+        _context = _context,
+        context_v = context_v,
+        test = test,
+        _test = _test,
+        test_v = test_v,
+        comment = comment,
+        detail = detail,
+        assert = assert_boolean,
+        refute = refute,
+        assert_raises = assert_raises,
+        refute_raises = refute_raises
+    }
+    -- Fall back to global environment for everything else
+    setmetatable(env, {__index = _G})
+
+    -- Set the chunk's environment (Lua 5.1)
+    if setfenv then
+        setfenv(chunk, env)
+    else
+        -- Lua 5.2+: modify _ENV upvalue
+        local i = 1
+        while true do
+            local name = debug.getupvalue(chunk, i)
+            if not name then break end
+            if name == "_ENV" then
+                debug.setupvalue(chunk, i, env)
+                break
+            end
+            i = i + 1
+        end
+    end
+
+    -- Execute the chunk
+    local success, result = pcall(chunk)
+    if not success then
+        io.stderr:write("Error executing file: " .. result .. "\n")
+        os.exit(1)
+    end
+end
+
+-- Process a single argument (file or directory)
+local function process_path(path)
+    if is_directory(path) then
+        local files = find_lua_files(path)
+        if #files == 0 then
+            io.stderr:write("No .lua files found in directory: " .. path .. "\n")
+            os.exit(1)
+        end
+        for _, filepath in ipairs(files) do
+            execute_file(filepath)
+        end
+    elseif file_exists(path) then
+        execute_file(path)
+    else
+        io.stderr:write("File or directory not found: " .. path .. "\n")
+        os.exit(1)
+    end
+end
+
+-- Process each argument
+for _, arg in ipairs(args) do
+    process_path(arg)
+end
+
+-- Exit with appropriate status code
+if test_stats.failed > 0 then
+    os.exit(1)
+else
+    os.exit(0)
+end
